@@ -47,13 +47,26 @@ HOST_ARCH = "aarch64" if platform.machine().lower() in ("aarch64", "arm64") else
 TAG_LABELS = {"google_apis_playstore": "Google Play", "google_apis": "Google APIs"}
 # Android 15 stays known so existing instances keep running, but new instances get 16, 11 or the legacy image
 ANDROID_VERSIONS = {"36": "Android 16", "35": "Android 15", "30": "Android 11",
-                    LEGACY_API: "Android 4.1 (OUYA / GameStick, experimental)"}
+                    LEGACY_API: "Android 4.1 (OUYA / GameStick, experimental)",
+                    "36g": "Android 16 (rootable)", "30g": "Android 11 (rootable)"}
+# An API ending in this is the same Android as a Google APIs image: no Play Store, but adb can be root, which is
+# what changing a device identity's model, fingerprint and app ID key takes
+ROOTABLE = "g"
 DEFAULT_API = "36"
 IMAGE_NAME = ANDROID_VERSIONS[DEFAULT_API]
 
 
+def level(api):
+    """The API level an Androidbox api names: 36 for both "36" and the rootable "36g"."""
+    return api.removesuffix(ROOTABLE)
+
+
+def rootable(api):
+    return api.endswith(ROOTABLE)
+
+
 def image_tag(api):
-    return LEGACY_TAG if api == LEGACY_API else IMAGE_TAG
+    return LEGACY_TAG if api == LEGACY_API or api.endswith(ROOTABLE) else IMAGE_TAG
 
 
 def image_abi(api):
@@ -86,7 +99,7 @@ def has_playstore(api):
 
 
 def image_dir(api):
-    return Path("system-images", f"android-{api}", image_tag(api), image_abi(api))
+    return Path("system-images", f"android-{level(api)}", image_tag(api), image_abi(api))
 
 
 def image_installed(api):
@@ -124,7 +137,7 @@ def resolve(api=DEFAULT_API, tools=True):
     if tools:
         packages += [newest(repository, "platform-tools", REPOSITORY, "adb", REQUIRED[0]),
                      newest(repository, "emulator", REPOSITORY, "the emulator", REQUIRED[1])]
-    packages.append(newest(images, f"system-images;android-{api};{image_tag(api)};{image_abi(api)}",
+    packages.append(newest(images, f"system-images;android-{level(api)};{image_tag(api)};{image_abi(api)}",
                            image_repo, ANDROID_VERSIONS[api], image_dir(api)))
     if needs_legacy_emulator(api):
         current = newest(repository, "emulator", REPOSITORY, "the emulator", REQUIRED[1])

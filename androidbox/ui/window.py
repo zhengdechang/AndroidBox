@@ -9,12 +9,12 @@ from pathlib import Path
 
 from PySide6.QtCore import QEvent, QPoint, QRect, QStandardPaths, Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices, QIcon
-from PySide6.QtWidgets import (QApplication, QComboBox, QFileDialog, QFrame, QHBoxLayout, QLineEdit, QMainWindow,
+from PySide6.QtWidgets import (QApplication, QComboBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLineEdit, QMainWindow,
                                QMenu, QPlainTextEdit, QScrollArea, QStackedWidget, QSystemTrayIcon, QVBoxLayout,
                                QWidget)
 
-from .. import (VERSION, browser, claude, diagnostics, emulator, gamelist, i18n, installer, instances, keymap, macros, native,
-                paths, profiles, relocate, settings, system, updates)
+from .. import (VERSION, browser, claude, diagnostics, emulator, fingerprint, gamelist, i18n, installer, instances, keymap,
+                macros, native, paths, profiles, relocate, settings, system, templates, updates)
 from ..hotkeys import Hotkeys
 from . import tasks
 from .controller import Controller, plural
@@ -970,6 +970,8 @@ class MainWindow(QMainWindow, ScreenActions):
         android = QComboBox()
         android.addItem("Android 16 (recommended)", "36")
         android.addItem("Android 11 (runs older 32-bit games)", "30")
+        android.addItem("Android 16 rootable — full device identity, no Play Store", "36g")
+        android.addItem("Android 11 rootable — full device identity, no Play Store", "30g")
         android.addItem("Android 4.1 — for OUYA/GameStick games (experimental, slow, no Play Store)",
                         installer.LEGACY_API)
         storage = QComboBox()
@@ -979,10 +981,14 @@ class MainWindow(QMainWindow, ScreenActions):
         modal.add(label("Name", "Section"))
         modal.add(name)
         saved = profiles.presets()
+        made = templates.load()
         start = QComboBox()
         start.addItem("Standard settings", None)
         for values in saved:
             start.addItem(values["name"], values)
+        for values in made:
+            start.addItem(f"Template: {values['name']}  (new phone, new IDs)", {"template": values["name"]})
+        saved = saved or made
         custom = [label("Display", "Section"), display, label("Android version", "Section"), android,
                   label("Storage", "Section"), storage, label("Keep its files in", "Section"), location_row]
         if saved:
@@ -1033,6 +1039,11 @@ class MainWindow(QMainWindow, ScreenActions):
 
     def create_instance(self, name, display="Phone", api=installer.DEFAULT_API, preset=None,
                         disk=instances.DISK_SIZES[0], storage_path=""):
+        if preset and "template" in preset:
+            template = templates.find(preset["template"])
+            if template:
+                self.create_from_template(template, name=name, storage_path=storage_path)
+            return
         if preset:
             hardware = {key: preset[key] for key in profiles.PRESET_FIELDS if key in preset}
             if hardware.get("api") not in installer.ANDROID_VERSIONS:
@@ -1596,6 +1607,224 @@ class MainWindow(QMainWindow, ScreenActions):
         profiles.delete_preset(name)
         self.pages["profile"].refresh()
 
+    def edit_identity(self, controller):
+        instance = controller.instance
+        current = dict(instance.identity) or fingerprint.generate(api=instance.api)
+        rootable = installer.rootable(instance.api)
+        note = ("Everything here applies the next time Android starts, which restarts it once to write the model "
+                "and app ID key into its files.") if rootable else (
+            f"{instance.android} is a Google Play image, which can't run as root: only the serial, time zone, "
+            "language and location apply. Use a rootable image for the model, fingerprint, MAC and app IDs.")
+        modal = Modal(self.dialog_parent(), "Device identity", "What this instance tells apps about the phone it is, "
+                      "for testing your own app's device checks. The IMEI, hardware attestation and Play Integrity "
+                      "can't be changed and still show an emulator. " + note, width=560)
+        device = QComboBox()
+        device.addItem("Keep the current model", "")
+        for model in fingerprint.DEVICES:
+            device.addItem(model, model)
+        device.addItem("A random model", fingerprint.RANDOM)
+        region = QComboBox()
+        for place in fingerprint.REGIONS:
+            region.addItem(place, place)
+        region.setCurrentIndex(max(0, region.findData(current.get("region", "Shanghai"))))
+        fields = {key: QLineEdit(str(current.get(key, ""))) for key in fingerprint.FIELDS}
+        names = {"brand": "Brand", "manufacturer": "Maker", "model": "Model", "device": "Device code",
+                 "name": "Product name", "fingerprint": "Build fingerprint", "serial": "Serial number",
+                 "android_key": "App ID key", "mac": "Wi-Fi MAC", "timezone": "Time zone", "locale": "Language",
+                 "latitude": "Latitude", "longitude": "Longitude"}
+        for key in fingerprint.ROOT_ONLY:
+            fields[key].setEnabled(rootable)
+
+        def fill(identity):
+            for key, field in fields.items():
+                field.setText(str(identity.get(key, "")))
+
+        def regenerate():
+            chosen = device.currentData()
+            if chosen:
+                fill(fingerprint.generate(chosen, region.currentData(), instance.api))
+            else:
+                values = {key: field.text().strip() for key, field in fields.items()}
+                place = fingerprint.REGIONS[region.currentData()]
+                fresh = fingerprint.regenerate(values, instance.api)
+                fresh.update(timezone=place[0], locale=place[1], latitude=place[2], longitude=place[3])
+                fill(fresh)
+
+        def from_phone():
+            file, _ = QFileDialog.getOpenFileName(self, "getprop output or build.prop from a real phone", "",
+                                                  "Text (*.txt *.prop);;All files (*)")
+            if not file:
+                return
+            try:
+                found = fingerprint.parse_getprop(Path(file).read_text(encoding="utf-8", errors="replace"))
+            except OSError as error:
+                self.toast(str(error), "bad")
+                return
+            if not found:
+                self.toast("No phone model in that file. Save `adb shell getprop` from the phone to a file", "bad")
+                return
+            for key, value in found.items():
+                fields[key].setText(value)
+            device.setCurrentIndex(0)
+            self.toast(f"Took the model {found.get('model', '')}. Serial, MAC and app IDs stay new ones", "good")
+
+        modal.add(row(device, region))
+        modal.add(row(button("Generate new IDs", regenerate, kind="secondary"),
+                      button("From a real phone…", from_phone, kind="secondary"), None))
+        grid = QWidget()
+        layout = QGridLayout(grid)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setHorizontalSpacing(10)
+        layout.setVerticalSpacing(6)
+        for index, key in enumerate(fingerprint.FIELDS):
+            layout.addWidget(label(names[key], "Small"), index, 0)
+            layout.addWidget(fields[key], index, 1)
+        modal.add(grid)
+
+        def save():
+            values = {key: field.text().strip() for key, field in fields.items()}
+            try:
+                values["latitude"], values["longitude"] = float(values["latitude"]), float(values["longitude"])
+            except ValueError:
+                pass
+            values["mac"] = values["mac"].lower()
+            values["android_key"] = values["android_key"].upper()
+            values["preset"] = device.currentData() or current.get("preset", "Custom")
+            values["region"] = region.currentData()
+            wrong = fingerprint.problems(values)
+            if wrong:
+                self.toast(wrong[0], "bad")
+                return False
+            self.set_hardware(controller, identity=values)
+            self.refresh_settings()
+
+        def clear():
+            self.set_hardware(controller, identity={}, identity_applied="")
+            self.toast("Back to the emulator's own identity. The model and app ID key Android already has stay "
+                       "until a factory reset")
+            self.refresh_settings()
+
+        modal.action("Use the emulator's", clear, kind="secondary")
+        modal.cancel()
+        modal.action("Save", save)
+        modal.open()
+
+    def check_identity(self, controller):
+        if not controller.on:
+            self.toast("Start Android first")
+            return
+        self.run(controller.emulator.identity_report,
+                 lambda values: show_text(self.dialog_parent(), "What Android reports now",
+                                          "\n".join(f"{key}: {value}" for key, value in values.items())),
+                 lambda error: self.toast(f"Couldn't ask Android: {error}", "bad"))
+
+    def save_template(self, controller):
+        instance = controller.instance
+        modal = Modal(self.dialog_parent(), "Save as a template",
+                      "Keeps this instance's recipe, not its data: hardware, Android version, network, proxy and the "
+                      "kind of phone it is. Every instance made from it starts empty, with its own new serial, MAC "
+                      "and app IDs.")
+        name = QLineEdit(instance.name)
+        name.setMaxLength(profiles.NAME_LIMIT)
+        mode = QComboBox()
+        for key, text in templates.IDENTITY_MODES.items():
+            mode.addItem(text, key)
+        mode.setCurrentIndex(mode.findData("same_model" if instance.identity else "none"))
+        proxies = QPlainTextEdit(instance.proxy)
+        proxies.setPlaceholderText("One proxy per line. Each new instance takes one no other instance is using")
+        proxies.setMaximumHeight(90)
+        apps = QPlainTextEdit()
+        apps.setPlaceholderText("Apps to install, one .apk/.xapk path per line")
+        apps.setMaximumHeight(70)
+
+        def browse():
+            files, _ = QFileDialog.getOpenFileNames(self, "Apps every new instance gets", "",
+                                                    "Android apps (*.apk *.apks *.xapk *.apkm)")
+            if files:
+                apps.setPlainText("\n".join([*filter(None, apps.toPlainText().splitlines()), *files]))
+
+        modal.add(label("Name", "Section"))
+        modal.add(name)
+        modal.add(label("Device identity of each new instance", "Section"))
+        modal.add(mode)
+        modal.add(label("Proxies", "Section"))
+        modal.add(proxies)
+        modal.add(label("Apps", "Section"))
+        modal.add(apps)
+        modal.add(row(button("Add apps…", browse, kind="secondary"), None))
+
+        def save():
+            try:
+                template = templates.from_instance(name.text(), instance, mode.currentData(),
+                                                   [line.strip() for line in apps.toPlainText().splitlines()
+                                                    if line.strip()])
+            except ValueError as error:
+                self.toast(str(error), "bad")
+                return False
+            lines = [line.strip() for line in proxies.toPlainText().splitlines() if line.strip()]
+            bad = [line for line in lines if not instances.parse_proxy(line)]
+            if bad:
+                self.toast(f"Not a proxy: {instances.proxy_label(bad[0])}", "bad")
+                return False
+            template["proxies"] = lines
+            try:
+                saved = templates.save(template)
+            except OSError as error:
+                self.toast(str(error), "bad")
+                return False
+            self.toast(f"Saved the template {saved}. It shows up when you create an instance", "good")
+
+        modal.cancel()
+        modal.action("Save", save)
+        modal.open()
+        name.setFocus()
+        name.selectAll()
+
+    def new_from_template(self, name):
+        template = templates.find(name)
+        if not template:
+            return
+        modal = Modal(self.dialog_parent(), f"New from {name}",
+                      "Each one is a separate Android with empty data and its own identity: "
+                      f"{templates.describe(template)}.")
+        count = QComboBox()
+        free = len(instances.CONSOLE_PORTS) - len(self.instances)
+        for number in range(1, max(1, free) + 1):
+            count.addItem(plural(number, "instance"), number)
+        modal.add(label("How many", "Section"))
+        modal.add(count)
+        modal.cancel()
+        modal.action("Create", lambda: self.create_from_template(template, count=count.currentData()))
+        modal.open()
+
+    def create_from_template(self, template, name="", count=1, storage_path=""):
+        storage_path = storage_path or self.prefs["default_storage_path"]
+        try:
+            if count == 1:
+                made = [templates.create(self.instances, template, name=name, storage_path=storage_path)]
+            else:
+                made = templates.create_many(self.instances, template, count, storage_path=storage_path)
+        except (OSError, RuntimeError) as error:
+            self.toast(str(error), "bad")
+            return
+        for instance, apps in made:
+            controller = self.add_controller(instance)
+            if apps:
+                # Installed once Android is ready, the same way a dropped file is
+                controller.pending.extend(apps)
+        if made:
+            self.select(made[-1][0].id)
+            self.pages["instances"].refresh()
+        if len(made) < count:
+            self.toast(f"Made {len(made)}: Androidbox has room for {len(instances.CONSOLE_PORTS)} instances", "bad")
+        else:
+            self.toast(f"Created {', '.join(instance.name for instance, _ in made)} from {template['name']}. "
+                       "Each first start takes a little longer", "good")
+
+    def delete_template(self, name):
+        templates.delete(name)
+        self.pages["profile"].refresh()
+
     def stop_all(self):
         for controller in self.controllers.values():
             controller.stop()
@@ -1697,7 +1926,7 @@ class MainWindow(QMainWindow, ScreenActions):
 
         def save():
             entry = gamelist.entry_for(package, title.text() or name, works.currentData(), notes.text(),
-                                       android=controller.instance.api, fps=profiles.game(package).get("fps", 0))
+                                       android=installer.level(controller.instance.api), fps=profiles.game(package).get("fps", 0))
             wrong = gamelist.problems(entry)
             if wrong:
                 self.toast(wrong[0], "bad")

@@ -964,3 +964,30 @@ msgstr ""
 
 msgid "Quit Androidbox"
 msgstr ""
+
+msgid "Device identity"
+msgstr ""
+
+msgid "Check"
+msgstr ""
+
+msgid "Not set"
+msgstr ""
+
+msgid "Applied"
+msgstr ""
+
+msgid "Applies the next time Android starts"
+msgstr ""
+
+msgid "This is a Google Play image, so only the serial, time zone, language and location apply."
+msgstr ""
+
+msgid "Made from the template"
+msgstr ""
+
+msgid "Save as a template"
+msgstr ""
+
+msgid "Keeps how this instance is made, not its data. Each instance made from it is a new, empty phone with its own serial, MAC and app IDs, unlike a clone."
+msgstr ""

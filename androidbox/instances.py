@@ -8,7 +8,7 @@ import subprocess
 import time
 import uuid
 import zipfile
-from dataclasses import asdict, dataclass, fields
+from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
 from . import installer, native, paths
@@ -208,6 +208,12 @@ class Instance:
     # Times of day, as HH:MM, when Androidbox starts and stops this instance by itself
     start_at: str = ""
     stop_at: str = ""
+    # The phone this instance claims to be, from fingerprint.generate(). Empty means the emulator's own
+    identity: dict = field(default_factory=dict)
+    # The identity last written into Android's files, so it is only rewritten when it changes
+    identity_applied: str = ""
+    # The template this instance was made from, by name, shown in its settings
+    template: str = ""
 
     @property
     def android(self):
@@ -259,7 +265,7 @@ def initials(name):
 
 
 def from_dict(values, **overrides):
-    known = {field.name for field in fields(Instance)}
+    known = {item.name for item in fields(Instance)}
     return Instance(**{**{k: v for k, v in values.items() if k in known}, **overrides})
 
 
@@ -312,6 +318,8 @@ def recover(instances):
         if any(instance.name == name for instance in instances):
             name = f"{name} (recovered)"
         api = values.get("image.sysdir.1", "").split("android-")[-1].replace("\\", "/").split("/")[0]
+        if values.get("tag.id") == installer.LEGACY_TAG and api != installer.LEGACY_API:
+            api += installer.ROOTABLE
         storage_path = str(folder.parent) if folder.parent != paths.AVD_HOME else ""
         instances.append(Instance(
             id=marker.stem, name=name, slot=free_slot(instances), storage_path=storage_path,
@@ -442,7 +450,7 @@ def write_avd(instance):
         "avd.ini.encoding=UTF-8\n"
         f"path={instance.folder}\n"
         f"path.rel=avd{SEP}{instance.id}.avd\n"
-        f"target=android-{instance.api}\n"
+        f"target=android-{installer.level(instance.api)}\n"
     )
     config_path = instance.folder / "config.ini"
     config = {}

@@ -308,6 +308,38 @@ to the proxy (finding the address, connecting, the login, opening a connection t
 can reach the Internet without the proxy, and, while Android is running, whether Android can look up names and
 whether a VPN is active inside it. `summary.txt` names the step that failed. The proxy login is left out.
 
+### Device identity
+
+For testing your own app's device fingerprinting and risk control against many distinct-looking phones. In an
+instance's Settings under **Device identity**, pick a real phone model (Pixel, Galaxy, Xiaomi, Redmi, OPPO, vivo,
+OnePlus) and a city, or load `adb shell getprop` saved from a real phone to claim exactly that model, then
+**Generate new IDs**. **Check** shows what Android reports while it runs.
+
+| | Google Play image | Rootable image (Android 16/11 rootable) |
+|---|---|---|
+| Serial number (`ro.serialno`) | yes | yes |
+| Time zone, language, GPS location | yes | yes |
+| Brand, maker, model, device, build fingerprint | no | yes |
+| `ANDROID_ID` of every app (via the per-user key it's derived from) | no | yes |
+| Wi-Fi MAC | no | yes |
+| IMEI, hardware attestation, Play Integrity, CPU, kernel | no | no |
+
+The rootable images are Google's own Google APIs images: no Play Store, but adb can run as root, which is what
+writing the model into `build.prop` and the app ID key into Android's settings takes. A new identity makes the
+next start a full one and restarts Android once while it's written; after that Quick Boot keeps it. What can't
+be changed still says *emulator* (the IMEI is the same 867400022047199 in every instance, and attestation fails),
+so a well-built risk-control system should still flag these instances, and that is worth confirming.
+
+### Templates
+
+A clone copies an instance's data, so the copy shares its accounts, app IDs and everything apps stored about the
+phone. A template keeps only the recipe: hardware, Android version, network, a list of proxies, the apps to
+install, and the kind of identity to give. Save one from an instance's Settings under **Keep**, or its **…** menu
+on All instances, then create instances from it when you add a new instance, or several at once from the
+**Profile** page. Each one starts with empty data and a freshly generated serial, MAC and app ID key, either the
+same phone model in the same city or a random model, and takes the next proxy on the list no other instance
+uses, so each gets its own IP. Templates live in your profile and sync with it.
+
 ### Updates
 
 Androidbox checks GitHub for a newer release when it starts and every few hours while it runs. When one

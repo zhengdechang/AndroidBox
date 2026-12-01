@@ -9,7 +9,7 @@ from PySide6.QtWidgets import (QAbstractSpinBox, QComboBox, QDoubleSpinBox, QFra
                                QKeySequenceEdit, QLabel, QLineEdit, QMenu, QPlainTextEdit, QScrollArea, QSizePolicy,
                                QStackedWidget, QToolButton, QVBoxLayout, QWidget)
 
-from .. import VERSION, claude, diagnostics, gamelist, i18n, installer, instances, keymap, macros, native, paths, profiles, system, vision
+from .. import VERSION, claude, diagnostics, fingerprint, gamelist, i18n, installer, instances, keymap, macros, native, paths, profiles, system, templates, vision
 from .controller import plural, volume_text
 from .inspector import Inspector
 from .phone import PhoneView
@@ -711,12 +711,34 @@ class SettingsPage(Page):
                       setting(i18n.t("Go back to a saved state"), i18n.t("Loads one you saved earlier. Anything done since is "
                                                           "lost."), row(states, load, remove))))
 
+        identity = instance.identity
+        edit = button(i18n.t("Edit…"), lambda: host.edit_identity(controller), kind="secondary")
+        check = button(i18n.t("Check"), lambda: host.check_identity(controller), kind="secondary")
+        check.setEnabled(controller.on)
+        applied = identity and instance.identity_applied == fingerprint.signature(identity)
+        if not identity:
+            status = i18n.t("Not set")
+        elif applied:
+            status = i18n.t("Applied")
+        else:
+            status = i18n.t("Applies the next time Android starts")
+        where = "" if installer.rootable(instance.api) else (
+            " " + i18n.t("This is a Google Play image, so only the serial, time zone, language and location apply."))
+        origin = f" {i18n.t('Made from the template')} {instance.template}." if instance.template else ""
+        self.add(card(label(i18n.t("Device identity"), "Section"),
+                      setting(fingerprint.summary(identity), f"{status}.{where}{origin}", row(edit, check))))
+
         preset = button(i18n.t("Save…"), lambda: host.save_preset(controller), kind="secondary")
+        template = button(i18n.t("Save…"), lambda: host.save_template(controller), kind="secondary")
         backup = button(i18n.t("Back up"), lambda: host.back_up(controller), kind="secondary")
         self.add(card(label(i18n.t("Keep"), "Section"),
                       setting(i18n.t("Save as a preset"), i18n.t("Keeps this instance's processor, memory, display, frame rate and "
                                                   "extras in your profile, so a new instance can start the same way "
                                                   "on any PC that uses it."), preset), divider(),
+                      setting(i18n.t("Save as a template"), i18n.t("Keeps how this instance is made, not its data. Each "
+                                                    "instance made from it is a new, empty phone with its own "
+                                                    "serial, MAC and app IDs, unlike a clone."), template),
+                      divider(),
                       setting(i18n.t("Back up this instance"), i18n.t("Saves its apps, data and settings to one file you can "
                                                        "restore from All instances."), backup)))
 
@@ -806,6 +828,7 @@ class InstancesPage(Page):
                 (i18n.t("Open in its own window"), lambda c=controller: host.pop_out(c)),
                 (i18n.t("Create desktop shortcut"), lambda c=controller: host.shortcut_for(c)),
                 (i18n.t("Clone"), lambda c=controller: host.clone_instance(c)),
+                (i18n.t("Save as a template"), lambda c=controller: host.save_template(c)),
                 (i18n.t("Back up"), lambda c=controller: host.back_up(c)),
                 (None, None),
                 (i18n.t("Delete"), lambda c=controller: host.delete_instance(c)),
@@ -972,6 +995,7 @@ class ProfilePage(Page):
         self.add(card(label(f"{i18n.t('Your profiles')} · {len(rows)}", "Section"), *rows, spacing=12))
         self.add(self.sync_card())
         self.add(self.presets_card(current))
+        self.add(self.templates_card(current))
 
     def sync_card(self):
         host = self.host
@@ -1007,6 +1031,25 @@ class ProfilePage(Page):
                                  f"{example.ram // 1024} GB  ·  {example.fps} FPS", "Small"), spacing=2)
             lines.append(row(words, None, button("Delete", lambda n=values["name"]: self.host.delete_preset(n),
                                                  kind="secondary")))
+        return card(*lines)
+
+
+    def templates_card(self, current):
+        saved = templates.load()
+        lines = [label(f"Templates in {current}", "Section")]
+        if not saved:
+            lines.append(label("No templates yet. Open an instance's Settings and choose Save as a template. "
+                               "Unlike a clone, each instance made from one is a new, empty phone with its own IDs.",
+                               "Muted", wrap=True))
+        for number, values in enumerate(saved):
+            if number:
+                lines.append(divider())
+            words = column(label(values["name"], "Subheading"), label(templates.describe(values), "Small"),
+                           spacing=2)
+            lines.append(row(words, None,
+                             button("New instances…", lambda n=values["name"]: self.host.new_from_template(n)),
+                             button("Delete", lambda n=values["name"]: self.host.delete_template(n),
+                                    kind="secondary")))
         return card(*lines)
 
 

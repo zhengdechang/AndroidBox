@@ -7,7 +7,7 @@ from pathlib import Path
 from PySide6.QtCore import QObject, QStandardPaths, QTimer, Signal
 from PySide6.QtGui import QGuiApplication, QPixmap
 
-from .. import emulator, installer, instances, macros, native, paths, profiles, system
+from .. import emulator, fingerprint, installer, instances, macros, native, paths, profiles, system
 from ..bridge import Bridge
 from .tasks import background, on_main_thread
 
@@ -244,6 +244,36 @@ class Controller(QObject):
         self.ready_at = time.monotonic()
         self.applied_fps = None
         self.refresh_frame_rate()
+        identity = self.instance.identity
+        if identity:
+            self.apply_identity(identity)
+            return
+        self.ready_after_identity()
+
+    def apply_identity(self, identity):
+        write = self.instance.identity_applied != fingerprint.signature(identity)
+        if write and installer.rootable(self.instance.api):
+            self.notify.emit(f"{self.instance.name}: applying the device identity, Android restarts once", "text")
+        epoch = self.epoch
+
+        def applied(signature):
+            if epoch != self.epoch:
+                return
+            if signature != self.instance.identity_applied:
+                self.instance.identity_applied = signature
+                self.save()
+            self.ready_after_identity()
+
+        def failed(error):
+            self.notify.emit(f"{self.instance.name}: couldn't apply the device identity: {error}", "bad")
+            if epoch == self.epoch:
+                self.ready_after_identity()
+
+        background(lambda: self.emulator.apply_identity(identity, write), applied, failed)
+
+    def ready_after_identity(self):
+        if not self.on:
+            return
         if self.instance.api == installer.LEGACY_API:
             # Giving the guest gamepad buttons restarts Android's input, so everything else waits for it
             background(self.emulator.map_gamepad, lambda _: self.finish_ready(), lambda _: self.finish_ready())
@@ -298,6 +328,10 @@ class Controller(QObject):
         if self.instance.wipe_next:
             wipe = True
             self.instance.wipe_next = False
+            self.save()
+        if wipe and self.instance.identity_applied:
+            # Erasing the data takes the app ID key with it, so the identity is written again
+            self.instance.identity_applied = ""
             self.save()
         self.emulator.start(wipe, fresh)
         self.phase = "booting"

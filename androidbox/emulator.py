@@ -10,13 +10,16 @@ import time
 import zipfile
 from pathlib import Path
 
-from . import bridge, installer, instances, native, paths, socks_relay
+from . import bridge, fingerprint, installer, instances, native, paths, socks_relay
 
 AD_BLOCKING_DNS = "dns.adguard-dns.com"
 # Tools like Android Studio and Godot restart the shared adb server on 5037 whenever they like, which drops
 # every running instance, so Androidbox keeps its own
 ADB_SERVER_PORT = "5137"
 QUICK_BOOT_LIMIT = 45
+BOOT_LIMIT = 300
+SETTINGS_IDS = "/data/system/users/0/settings_ssaid.xml"
+GUEST_TEMP = "/data/local/tmp/androidbox-ids.xml"
 APP_PACKAGES = {".apk", ".apks", ".xapk", ".apkm"}
 # The Android 4.1 guest's only input device is the emulator's keyboard, and the kernel drops any key it
 # didn't declare, which includes the Linux gamepad codes (BTN_A and friends). It does declare these spare
@@ -106,6 +109,10 @@ class Emulator:
 
     def start(self, wipe=False, fresh=False):
         fresh = instances.write_avd(self.instance) or fresh
+        identity = self.instance.identity
+        # Quick Boot brings back the identity the state was saved with, so a new one needs a full start
+        changed = bool(identity) and self.instance.identity_applied != fingerprint.signature(identity)
+        fresh = fresh or changed
         # The emulator leaves dynamic GLES off by default, which caps Android 11 at OpenGL ES 2.0 and
         # makes the Play Store hide every game that needs ES 3, BitLife among them
         args = [str(installer.emulator_exe(self.instance.api)), "-avd", self.instance.id,
@@ -138,6 +145,10 @@ class Emulator:
         if self.instance.network in instances.NETWORK_PROFILES:
             _, speed, delay = instances.NETWORK_PROFILES[self.instance.network]
             args += ["-netspeed", speed, "-netdelay", delay]
+        args += fingerprint.launch_arguments(identity, first=changed or wipe)
+        if identity and installer.rootable(self.instance.api):
+            # The model and fingerprint are written into build.prop, which has to stay writable to keep them
+            args.append("-writable-system")
         self.wait_for_previous_run()
         self.quick_boot = (self.instance.folder / "snapshots" / "default_boot").exists() and not (wipe or fresh)
         self.started = time.monotonic()
@@ -328,6 +339,120 @@ class Emulator:
 
     def adb(self, *args, timeout=30):
         return run([str(paths.ADB), "-s", self.instance.serial, *args], timeout)
+
+    def wait_for_boot(self, limit=BOOT_LIMIT):
+        deadline = time.monotonic() + limit
+        time.sleep(5)
+        while time.monotonic() < deadline:
+            code, output = self.adb("shell", "getprop", "sys.boot_completed", timeout=5)
+            if code == 0 and output == "1":
+                return True
+            time.sleep(2)
+        raise RuntimeError("Android didn't come back after applying the device identity")
+
+    def become_root(self):
+        # Right after a restart adb can answer "closed" or "offline" for a moment, so whether it worked is judged by
+        # who the shell runs as, not by what adb root printed
+        deadline = time.monotonic() + 60
+        output = ""
+        while time.monotonic() < deadline:
+            if self.adb("shell", "id", "-u", timeout=5)[1] == "0":
+                return
+            code, output = self.adb("root", timeout=30)
+            if "cannot run as root" in output:
+                break
+            self.adb("wait-for-device", timeout=60)
+            time.sleep(1)
+        raise RuntimeError("This Android image can't run as root, so the model and app IDs can't be changed"
+                           + (f" ({output.strip().splitlines()[-1]})" if output.strip() else ""))
+
+    def reboot(self):
+        self.adb("reboot", timeout=30)
+        self.wait_for_boot()
+
+    def remount(self):
+        self.become_root()
+        code, output = self.adb("remount", timeout=120)
+        if "reboot" in output.lower():
+            # The first remount turns verification off, which only takes effect after a restart
+            self.reboot()
+            self.become_root()
+            code, output = self.adb("remount", timeout=120)
+        if code != 0 or "succeeded" not in output.lower():
+            raise RuntimeError(f"Couldn't make Android's system files writable: {last_line(output)}")
+
+    def write_identity(self, identity):
+        """Writes the model, fingerprint and app ID key into Android's files, then restarts Android so every app
+        reads them fresh. Needs a rootable image started with -writable-system"""
+        self.remount()
+        block = fingerprint.build_prop(identity)
+        target = "/product/etc/build.prop"
+        # Drop the block an earlier identity left, then add this one
+        self.adb("shell", f"sed -i '/^{fingerprint.BEGIN}$/,/^{fingerprint.END}$/d' {target}")
+        with tempfile.NamedTemporaryFile("w", suffix=".prop", delete=False, newline="\n") as file:
+            file.write(block)
+        try:
+            code, output = self.adb("push", file.name, "/data/local/tmp/androidbox.prop")
+        finally:
+            os.unlink(file.name)
+        if code != 0:
+            raise RuntimeError(f"Couldn't copy the device identity to Android: {last_line(output)}")
+        self.adb("shell", f"cat /data/local/tmp/androidbox.prop >> {target} && rm /data/local/tmp/androidbox.prop")
+        # Android 12 and later keep this file in a binary form, Android 11 as plain XML
+        binary = self.adb("shell", f"abx2xml {SETTINGS_IDS} {GUEST_TEMP}")[0] == 0
+        if not binary:
+            self.adb("shell", f"cp {SETTINGS_IDS} {GUEST_TEMP}")
+        code, xml = self.adb("shell", f"cat {GUEST_TEMP}")
+        if code == 0 and 'name="userkey"' in xml:
+            with tempfile.NamedTemporaryFile("w", suffix=".xml", delete=False, newline="\n") as file:
+                file.write(fingerprint.with_android_key(xml, identity["android_key"]))
+            try:
+                self.adb("push", file.name, GUEST_TEMP)
+            finally:
+                os.unlink(file.name)
+            # Android's settings service would write its own copy back over a changed file, so it is stopped
+            # first, and the restart below brings it back with the new key
+            put = f"xml2abx {GUEST_TEMP} {SETTINGS_IDS}" if binary else f"cp {GUEST_TEMP} {SETTINGS_IDS}"
+            code, output = self.adb("shell", f"stop && {put} && chown system:system {SETTINGS_IDS} && "
+                                             f"chmod 600 {SETTINGS_IDS} && echo written")
+            if "written" not in output:
+                self.adb("shell", "start")
+                raise RuntimeError(f"Couldn't write the new app ID key: {last_line(output)}")
+        self.adb("shell", f"rm -f {GUEST_TEMP}")
+        # -change-locale only takes on a phone that never picked a language, so a changed one is set here too
+        if fingerprint.LOCALE.match(str(identity.get("locale", ""))):
+            self.adb("shell", f"setprop persist.sys.locale {identity['locale']}")
+        self.reboot()
+        # The ANDROID_ID adb and the system itself see lives in the secure settings rather than the per-app file,
+        # and it can only be set while Android is running
+        self.adb("shell", f"settings put secure android_id {identity['android_key'][:16].lower()}")
+
+    def apply_identity(self, identity, write):
+        """Sets what the identity says that doesn't survive a restart, after writing the rest when it's new.
+        Returns the identity's signature once it's all in place"""
+        if not identity:
+            return ""
+        rootable = installer.rootable(self.instance.api)
+        if write and rootable:
+            self.write_identity(identity)
+        if rootable and fingerprint.MAC.match(identity.get("mac", "")):
+            self.become_root()
+            self.adb("shell", f"ip link set wlan0 down && ip link set wlan0 address {identity['mac']} && "
+                              "ip link set wlan0 up")
+        with contextlib.suppress(OSError, ValueError, KeyError):
+            # The console takes longitude first
+            self.console(f"geo fix {float(identity['longitude'])} {float(identity['latitude'])}")
+        return fingerprint.signature(identity)
+
+    def identity_report(self):
+        """What Android reports about itself right now, to check an identity took"""
+        props = ("ro.product.brand", "ro.product.manufacturer", "ro.product.model", "ro.product.device",
+                 "ro.build.fingerprint", "ro.serialno", "persist.sys.timezone", "persist.sys.locale")
+        values = {prop: self.adb("shell", "getprop", prop, timeout=10)[1] for prop in props}
+        values["android_id (shell)"] = self.adb("shell", "settings get secure android_id", timeout=10)[1]
+        values["wlan0"] = self.adb("shell", "ip link show wlan0 | grep ether", timeout=10)[1].split(" brd")[0] \
+            .replace("link/ether", "").strip()
+        return values
 
     def install(self, package):
         path = Path(package)

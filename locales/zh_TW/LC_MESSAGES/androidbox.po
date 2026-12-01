@@ -961,3 +961,30 @@ msgstr "開啟 Androidbox"
 
 msgid "Quit Androidbox"
 msgstr "結束 Androidbox"
+
+msgid "Device identity"
+msgstr "裝置身分"
+
+msgid "Check"
+msgstr "檢查"
+
+msgid "Not set"
+msgstr "未設定"
+
+msgid "Applied"
+msgstr "已套用"
+
+msgid "Applies the next time Android starts"
+msgstr "下次啟動 Android 時套用"
+
+msgid "This is a Google Play image, so only the serial, time zone, language and location apply."
+msgstr "這是 Google Play 映像，只能套用序號、時區、語言與位置。"
+
+msgid "Made from the template"
+msgstr "建立自範本"
+
+msgid "Save as a template"
+msgstr "另存為範本"
+
+msgid "Keeps how this instance is made, not its data. Each instance made from it is a new, empty phone with its own serial, MAC and app IDs, unlike a clone."
+msgstr "保存此實例的建立方式，而非其資料。由範本建立的每個實例都是全新、空白的手機，擁有各自的序號、MAC 與應用程式 ID，與複製不同。"

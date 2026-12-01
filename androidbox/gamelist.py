@@ -165,7 +165,7 @@ def summary(found, api=None):
     wanted = found.get("android")
     if wanted:
         text += f" on {android_name(wanted)}"
-    if wanted and api and wanted != api:
+    if wanted and api and wanted != installer.level(api):
         return f"{text}, this is {android_name(api)}"
     if found.get("fps") or found.get("controls"):
         text += "  ·  has a setup"
