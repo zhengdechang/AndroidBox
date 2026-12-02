@@ -1036,19 +1036,31 @@ class ProfilePage(Page):
 
     def templates_card(self, current):
         saved = templates.load()
-        lines = [label(f"Templates in {current}", "Section")]
-        if not saved:
-            lines.append(label("No templates yet. Open an instance's Settings and choose Save as a template. "
-                               "Unlike a clone, each instance made from one is a new, empty phone with its own IDs.",
-                               "Muted", wrap=True))
-        for number, values in enumerate(saved):
-            if number:
-                lines.append(divider())
-            words = column(label(values["name"], "Subheading"), label(templates.describe(values), "Small"),
-                           spacing=2)
-            lines.append(row(words, None,
-                             button("New instances…", lambda n=values["name"]: self.host.new_from_template(n)),
-                             button("Delete", lambda n=values["name"]: self.host.delete_template(n),
+        default = templates.default(self.host.prefs["default_template"])["name"]
+        lines = [label(f"Templates in {current}", "Section"),
+                 label("New instance starts from the template marked for new instances. Unlike a clone, each "
+                       "instance made from one is a new, empty phone with its own IDs. Save your own from an "
+                       "instance's Settings.", "Muted", wrap=True)]
+        for values in saved:
+            lines.append(divider())
+            title = values["name"] + ("  ·  used for new instances" if values["name"] == default else "")
+            words = column(label(title, "Subheading"), label(templates.describe(values), "Small"), spacing=2)
+            actions = [button("New instances…", lambda n=values["name"]: self.host.new_from_template(n))]
+            if values["name"] != default:
+                actions.append(button("Use for new instances",
+                                      lambda n=values["name"]: self.host.use_template_for_new(n), kind="secondary"))
+            if not values.get("builtin"):
+                actions.append(button("Delete", lambda n=values["name"]: self.host.delete_template(n),
+                                      kind="secondary"))
+            lines.append(row(words, None, *actions))
+        for package, app in templates.STORE_APPS.items():
+            kept = templates.app_file(package)
+            lines.append(divider())
+            note = (f"{app} APK kept: {kept.name}" if kept else
+                    f"{app} comes from the Play Store on Google Play images. The rootable images have none, so "
+                    f"choose its APK once and every new instance installs it")
+            lines.append(row(label(note, "Small", wrap=True), None,
+                             button(f"Choose {app} APK…", lambda p=package: self.host.choose_store_app(p),
                                     kind="secondary")))
         return card(*lines)
 

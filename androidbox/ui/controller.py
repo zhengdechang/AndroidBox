@@ -7,7 +7,7 @@ from pathlib import Path
 from PySide6.QtCore import QObject, QStandardPaths, QTimer, Signal
 from PySide6.QtGui import QGuiApplication, QPixmap
 
-from .. import emulator, fingerprint, installer, instances, macros, native, paths, profiles, system
+from .. import emulator, fingerprint, gamelist, installer, instances, macros, native, paths, profiles, system
 from ..bridge import Bridge
 from .tasks import background, on_main_thread
 
@@ -77,6 +77,8 @@ class Controller(QObject):
         self.apps = None
         self.running = set()
         self.pending_launch = None
+        # Apps, by package name, whose Play Store page opens once Android is ready
+        self.pending_store = []
         self.applied_fps = None
         self.usage = None
         self.sample = None
@@ -297,6 +299,10 @@ class Controller(QObject):
         files, self.pending = self.pending, []
         if files:
             self.open_files(files)
+        store, self.pending_store = self.pending_store, []
+        for package in store:
+            QTimer.singleShot(3000, lambda p=package: self.on and background(
+                lambda: self.emulator.open_url(gamelist.play_link(p))))
         if self.pending_launch:
             package, self.pending_launch = self.pending_launch, None
             # The launcher needs a moment after Android reports it has booted

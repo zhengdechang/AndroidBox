@@ -18,6 +18,8 @@ LOCAL = {
     "language": "en",
     "inspector": True,
     "default_storage_path": "",
+    # The template a plain New instance starts from, by name. Empty means the built-in one
+    "default_template": "",
     "mirrors": [],
     # The shared game list, read from GitHub once a day, and the games whose setup was already offered
     "game_list": True,

@@ -340,6 +340,13 @@ on All instances, then create instances from it when you add a new instance, or 
 same phone model in the same city or a random model, and takes the next proxy on the list no other instance
 uses, so each gets its own IP. Templates live in your profile and sync with it.
 
+**New instance** starts from the built-in **Default** template unless you pick otherwise: rootable Android 16 (so
+the whole identity applies), a Pixel 8 in Singapore with new IDs, 1080×2400, cores and memory to suit your PC,
+and the Claude app. The rootable images have no Play Store, so the first time Androidbox asks for the Claude APK
+once, keeps it, and installs it on every new instance; on Google Play images Claude's Play Store page opens
+instead. Choose **Use for new instances** on any of your own templates on the **Profile** page to make it the
+default, or save one named Default to replace the built-in one.
+
 ### Updates
 
 Androidbox checks GitHub for a newer release when it starts and every few hours while it runs. When one

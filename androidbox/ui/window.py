@@ -982,26 +982,28 @@ class MainWindow(QMainWindow, ScreenActions):
         modal.add(name)
         saved = profiles.presets()
         made = templates.load()
+        default = templates.default(self.prefs["default_template"])
         start = QComboBox()
-        start.addItem("Standard settings", None)
+        start.addItem(f"{default['name']} template  ·  {templates.describe(default)}", {"template": default["name"]})
+        start.addItem("Standard settings, choose them below", None)
         for values in saved:
             start.addItem(values["name"], values)
         for values in made:
-            start.addItem(f"Template: {values['name']}  (new phone, new IDs)", {"template": values["name"]})
-        saved = saved or made
+            if values["name"] != default["name"]:
+                start.addItem(f"Template: {values['name']}  (new phone, new IDs)", {"template": values["name"]})
         custom = [label("Display", "Section"), display, label("Android version", "Section"), android,
                   label("Storage", "Section"), storage, label("Keep its files in", "Section"), location_row]
-        if saved:
-            modal.add(label("Start from", "Section"))
-            modal.add(start)
+        modal.add(label("Start from", "Section"))
+        modal.add(start)
 
-            def pick():
-                for widget in custom:
-                    widget.setVisible(start.currentData() is None)
+        def pick():
+            for widget in custom:
+                widget.setVisible(start.currentData() is None)
 
-            start.currentIndexChanged.connect(pick)
+        start.currentIndexChanged.connect(pick)
         for widget in custom:
             modal.add(widget)
+        pick()
         modal.cancel()
         modal.action("Create", lambda: self.create_instance(name.text(), display.currentData(), android.currentData(),
                                                             start.currentData(), storage.currentData(),
@@ -1799,6 +1801,20 @@ class MainWindow(QMainWindow, ScreenActions):
 
     def create_from_template(self, template, name="", count=1, storage_path=""):
         storage_path = storage_path or self.prefs["default_storage_path"]
+        api = template.get("api") if template.get("api") in installer.ANDROID_VERSIONS else installer.DEFAULT_API
+        missing = templates.store_app_plan(template, api)[2]
+        for package in missing:
+            # A rootable image has no Play Store, so the app comes from an APK chosen once and kept for next time
+            app = templates.STORE_APPS.get(package, package)
+            file, _ = QFileDialog.getOpenFileName(self, f"Choose the {app} APK once, every new instance gets it",
+                                                  "", "Android apps (*.apk *.apks *.xapk *.apkm)")
+            if file:
+                try:
+                    templates.keep_app_file(package, file)
+                except (OSError, ValueError) as error:
+                    self.toast(str(error), "bad")
+            else:
+                self.toast(f"No {app} APK chosen, so it isn't installed. Choose one on the Profile page any time")
         try:
             if count == 1:
                 made = [templates.create(self.instances, template, name=name, storage_path=storage_path)]
@@ -1812,6 +1828,7 @@ class MainWindow(QMainWindow, ScreenActions):
             if apps:
                 # Installed once Android is ready, the same way a dropped file is
                 controller.pending.extend(apps)
+            controller.pending_store.extend(templates.store_app_plan(template, instance.api)[1])
         if made:
             self.select(made[-1][0].id)
             self.pages["instances"].refresh()
@@ -1821,8 +1838,28 @@ class MainWindow(QMainWindow, ScreenActions):
             self.toast(f"Created {', '.join(instance.name for instance, _ in made)} from {template['name']}. "
                        "Each first start takes a little longer", "good")
 
+    def use_template_for_new(self, name):
+        self.set_pref("default_template", "" if name == templates.DEFAULT["name"] else name)
+        self.pages["profile"].refresh()
+
+    def choose_store_app(self, package):
+        app = templates.STORE_APPS.get(package, package)
+        file, _ = QFileDialog.getOpenFileName(self, f"The {app} APK for new instances", "",
+                                              "Android apps (*.apk *.apks *.xapk *.apkm)")
+        if not file:
+            return
+        try:
+            templates.keep_app_file(package, file)
+        except (OSError, ValueError) as error:
+            self.toast(str(error), "bad")
+            return
+        self.toast(f"Kept the {app} APK. New instances install it once Android is ready", "good")
+        self.pages["profile"].refresh()
+
     def delete_template(self, name):
         templates.delete(name)
+        if self.prefs["default_template"] == name:
+            self.set_pref("default_template", "")
         self.pages["profile"].refresh()
 
     def stop_all(self):

@@ -11,7 +11,7 @@ sys.path.insert(0, str(ROOT))
 os.environ.setdefault("ANDROIDBOX_HOME", tempfile.mkdtemp(prefix="androidbox-test-"))
 os.environ.setdefault("LOCALAPPDATA", tempfile.mkdtemp(prefix="androidbox-local-"))
 
-from androidbox import emulator, fingerprint, installer, instances, paths, templates  # noqa: E402
+from androidbox import emulator, fingerprint, installer, instances, paths, profiles, templates  # noqa: E402
 
 GETPROP = """[ro.product.brand]: [samsung]
 [ro.product.manufacturer]: [samsung]
@@ -203,6 +203,55 @@ class Templates(unittest.TestCase):
         self.assertEqual(templates.find("shop PHONES")["region"], "Jakarta")
         templates.delete("Shop phones")
         self.assertIsNone(templates.find("Shop phones"))
+
+    def test_default_template_is_built_in(self):
+        default = templates.default()
+        self.assertEqual(default["name"], "Default")
+        self.assertIn(templates.CLAUDE, default["store_apps"])
+        self.assertEqual(templates.find("default")["device"], "Pixel 8")
+        # Never written out, and can't be deleted
+        templates.delete("Default")
+        self.assertIsNotNone(templates.find("Default"))
+        self.assertNotIn("Default", str(profiles.read_json(templates.path(), [])))
+
+    def test_default_template_makes_a_full_identity_phone(self):
+        instance, _ = templates.create(self.everyone, templates.default(), rng=random.Random(3))
+        self.assertEqual(instance.name, "Android 1")
+        self.assertEqual(instance.api, "36g")
+        self.assertEqual(instance.identity["model"], "Pixel 8")
+        self.assertEqual(fingerprint.problems(instance.identity), [])
+        self.assertGreaterEqual(instance.cores, 2)
+
+    def test_chosen_default_falls_back_to_the_built_in(self):
+        templates.save(self.template)
+        self.assertEqual(templates.default("Shop phones")["name"], "Shop phones")
+        templates.delete("Shop phones")
+        self.assertEqual(templates.default("Shop phones")["name"], "Default")
+
+    def test_saving_one_named_default_replaces_the_built_in(self):
+        self.template["name"] = "Default"
+        templates.save(self.template)
+        self.assertEqual(templates.default()["region"], "Jakarta")
+        self.assertEqual(len([entry for entry in templates.load() if entry["name"] == "Default"]), 1)
+        templates.delete("Default")
+        self.assertTrue(templates.default().get("builtin"))
+
+    def test_claude_comes_from_play_or_a_kept_apk(self):
+        default = templates.default()
+        for kept in templates.APPS.glob("*"):
+            kept.unlink()
+        self.assertEqual(templates.store_app_plan(default, "36"), ([], [templates.CLAUDE], []))
+        self.assertEqual(templates.store_app_plan(default, "36g"), ([], [], [templates.CLAUDE]))
+        with tempfile.NamedTemporaryFile(suffix=".apk", delete=False) as apk:
+            apk.write(b"PK")
+        kept = templates.keep_app_file(templates.CLAUDE, apk.name)
+        os.unlink(apk.name)
+        self.assertEqual(templates.store_app_plan(default, "36g"), ([str(kept)], [], []))
+        _, apps = templates.create(self.everyone, default)
+        self.assertEqual(apps, [str(kept)])
+        with self.assertRaises(ValueError):
+            templates.keep_app_file(templates.CLAUDE, "/tmp/notes.txt")
+        kept.unlink()
 
     def test_old_instances_without_identity_still_load(self):
         old = {"id": "boxold", "name": "Old", "slot": 3}

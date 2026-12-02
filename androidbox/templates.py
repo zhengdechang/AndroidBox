@@ -6,7 +6,7 @@ its identity is drawn from, and the apps to install. Every instance made from it
 a freshly generated serial, MAC and app ID key, so each one looks like a different phone of the same kind."""
 from pathlib import Path
 
-from . import fingerprint, installer, instances, profiles
+from . import fingerprint, installer, instances, paths, profiles, system
 
 # What a template keeps from an instance besides its identity
 FIELDS = ("cores", "ram", "width", "height", "density", "fps", "api", "camera", "block_ads", "eco", "disk", "gpu",
@@ -17,6 +17,27 @@ MODEL_FIELDS = ("brand", "manufacturer", "model", "device", "name", "fingerprint
 IDENTITY_MODES = {"same_model": "Same phone model, new IDs", "random_model": "A random phone model, new IDs",
                   "none": "The emulator's own"}
 FILE = "templates.json"
+CLAUDE = "com.anthropic.claude"
+# Apps a template gets by package name rather than by file: from the Play Store on Google Play images, or from an
+# APK chosen once and kept here on the rootable images, which have no Play Store
+APPS = paths.DATA / "apps"
+APP_TYPES = (".apk", ".xapk", ".apks", ".apkm")
+STORE_APPS = {CLAUDE: "Claude"}
+# Ready to use without saving anything: a rootable Android 16 so the whole identity applies, a common phone, and
+# Claude. Saving a template with the same name replaces it
+DEFAULT = {
+    "name": "Default",
+    "builtin": True,
+    "instance_name": "Android",
+    "width": 1080, "height": 2400, "density": 420,
+    "api": "36g",
+    "identity_mode": "same_model",
+    "device": "Pixel 8",
+    "region": "Singapore",
+    "proxies": [],
+    "apps": [],
+    "store_apps": [CLAUDE],
+}
 
 
 def path():
@@ -26,8 +47,11 @@ def path():
 
 def load():
     entries = profiles.read_json(path(), [])
-    return [entry for entry in entries if isinstance(entry, dict) and entry.get("name")] \
+    saved = [entry for entry in entries if isinstance(entry, dict) and entry.get("name")] \
         if isinstance(entries, list) else []
+    if any(entry["name"].lower() == DEFAULT["name"].lower() for entry in saved):
+        return saved
+    return [dict(DEFAULT), *saved]
 
 
 def find(name):
@@ -56,14 +80,57 @@ def from_instance(name, instance, mode="same_model", apps=()):
     }
 
 
+def saved():
+    return [entry for entry in load() if not entry.get("builtin")]
+
+
 def save(template):
-    kept = [entry for entry in load() if entry["name"].lower() != template["name"].lower()]
+    kept = [entry for entry in saved() if entry["name"].lower() != template["name"].lower()]
     profiles.write_json(path(), [*kept, template])
     return template["name"]
 
 
 def delete(name):
-    profiles.write_json(path(), [entry for entry in load() if entry["name"] != name])
+    # The built-in one can't be deleted; deleting a saved one with its name brings the built-in back
+    profiles.write_json(path(), [entry for entry in saved() if entry["name"] != name])
+
+
+def default(name=""):
+    """The template a plain New instance uses: the chosen one if it still exists, else the built-in"""
+    return (find(name) if name else None) or find(DEFAULT["name"]) or dict(DEFAULT)
+
+
+def app_file(package):
+    """The APK kept for a package, if one was chosen"""
+    return next((APPS / f"{package}{kind}" for kind in APP_TYPES if (APPS / f"{package}{kind}").is_file()), None)
+
+
+def keep_app_file(package, source):
+    """Keep a copy of an app's APK so every new instance on a rootable image can install it"""
+    source = Path(source)
+    if source.suffix.lower() not in APP_TYPES:
+        raise ValueError("Choose an .apk, .xapk, .apks or .apkm file")
+    APPS.mkdir(parents=True, exist_ok=True)
+    for old in APPS.glob(f"{package}.*"):
+        old.unlink()
+    target = APPS / f"{package}{source.suffix.lower()}"
+    target.write_bytes(source.read_bytes())
+    return target
+
+
+def store_app_plan(template, api):
+    """For each of the template's store apps, what to do once Android is up: install a kept file, open its Play
+    Store page, or nothing because neither is available. Returns (files, play packages, missing packages)"""
+    files, play, missing = [], [], []
+    for package in template.get("store_apps", []):
+        kept = app_file(package)
+        if kept:
+            files.append(str(kept))
+        elif installer.has_playstore(api):
+            play.append(package)
+        else:
+            missing.append(package)
+    return files, play, missing
 
 
 def identity_for(template, api, rng=None):
@@ -110,16 +177,20 @@ def create(everyone, template, name=None, storage_path="", rng=None):
     hardware = {key: template[key] for key in FIELDS if key in template}
     if hardware.get("api") not in installer.ANDROID_VERSIONS:
         hardware.pop("api", None)
+    if "cores" not in hardware or "ram" not in hardware:
+        # The built-in template leaves these to suit the PC
+        hardware["cores"], hardware["ram"] = system.suggested_hardware()
     api = hardware.get("api", installer.DEFAULT_API)
     hardware["identity"] = identity_for(template, api, rng)
     hardware["template"] = template["name"]
     hardware["proxy"] = pick_proxy(template, everyone)
     if storage_path:
         hardware["storage_path"] = storage_path
-    name = (name or "").strip() or numbered(template["name"], [instance.name for instance in everyone])
+    base = template.get("instance_name") or template["name"]
+    name = (name or "").strip() or numbered(base, [instance.name for instance in everyone])
     instance = instances.create(everyone, name[:profiles.NAME_LIMIT], **hardware)
     apps = [app for app in template.get("apps", []) if Path(app).is_file()]
-    return instance, apps
+    return instance, apps + store_app_plan(template, instance.api)[0]
 
 
 def create_many(everyone, template, count, storage_path="", rng=None):
@@ -135,7 +206,8 @@ def create_many(everyone, template, count, storage_path="", rng=None):
 
 
 def describe(template):
-    example = instances.from_dict(template, id="template", slot=0)
+    cores, ram = system.suggested_hardware()
+    example = instances.from_dict({"cores": cores, "ram": ram, **template}, id="template", slot=0)
     mode = template.get("identity_mode", "none")
     who = {"same_model": template.get("device", ""), "random_model": "random phone", "none": "emulator"}[mode]
     if mode == "same_model" and template.get("device") not in fingerprint.DEVICES:
@@ -150,4 +222,6 @@ def describe(template):
         parts.append(f"{len(proxies)} proxies")
     if template.get("apps"):
         parts.append(f"{len(template['apps'])} apps")
+    for package in template.get("store_apps", []):
+        parts.append(STORE_APPS.get(package, package))
     return "  ·  ".join(part for part in parts if part)
