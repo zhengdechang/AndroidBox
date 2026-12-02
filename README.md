@@ -347,6 +347,14 @@ once, keeps it, and installs it on every new instance; on Google Play images Cla
 instead. Choose **Use for new instances** on any of your own templates on the **Profile** page to make it the
 default, or save one named Default to replace the built-in one.
 
+### Portable copy
+
+The **Portable** workflow builds `Androidbox-Portable-<version>.zip` on every push and publishes it as the
+`portable-latest` pre-release. Unzip it anywhere with room (not Program Files) and run `Androidbox.exe`: nothing
+is installed, and everything, including the Android SDK and instances, stays in `AndroidboxData` beside it. The
+`portable.txt` next to the exe turns this on; delete it to use the normal folder. A portable copy doesn't update
+itself, a newer zip replaces it. Build one locally with `./build-portable.ps1`.
+
 ### Updates
 
 Androidbox checks GitHub for a newer release when it starts and every few hours while it runs. When one

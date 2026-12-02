@@ -2207,6 +2207,9 @@ class MainWindow(QMainWindow, ScreenActions):
                    f"with {system.SIGN_IN_NAME}")
 
     def move_files(self):
+        if paths.PORTABLE:
+            self.toast(f"This portable copy keeps everything in {paths.HOME}. Move the whole folder instead", "bad")
+            return
         if any(controller.state not in ("off", "crashed") for controller in self.controllers.values()):
             self.toast("Stop every Android first", "bad")
             return

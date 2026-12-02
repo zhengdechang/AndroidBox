@@ -1,0 +1,84 @@
+name: Portable
+
+# Builds the portable Windows copy on every push: a zip to unzip anywhere and run Androidbox.exe, no install.
+# Each run keeps the zip as an artifact, and the "portable-latest" pre-release always holds the newest one, so it
+# can be downloaded without signing in to GitHub
+on:
+  push:
+    branches: [main, fingerprint-templates]
+    paths-ignore: ["**.md", "docs/**", "games/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: portable-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  portable:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install the app's requirements and run its tests
+        shell: pwsh
+        run: |
+          python -m pip install -r requirements.txt
+          $env:QT_QPA_PLATFORM = "offscreen"
+          python -m unittest discover tests -v
+          if ($LASTEXITCODE -ne 0) { throw "The tests failed" }
+
+      - name: Build the portable zip
+        shell: pwsh
+        run: ./build-portable.ps1
+
+      - name: Check that the portable app starts and keeps its files beside itself
+        shell: pwsh
+        run: |
+          $env:QT_QPA_PLATFORM = "offscreen"
+          $app = Start-Process -FilePath "dist\Androidbox\Androidbox.exe" -PassThru
+          Start-Sleep -Seconds 15
+          if ($app.HasExited) { throw "The built app quit on start, with exit code $($app.ExitCode)" }
+          $data = "dist\Androidbox\AndroidboxData"
+          if (Test-Path "$data\data\crash.log") { Get-Content "$data\data\crash.log"; throw "The built app crashed on start" }
+          Stop-Process -Id $app.Id -Force
+          if (-not (Test-Path $data)) { throw "The portable app didn't make its AndroidboxData folder" }
+          if (Test-Path "$env:LOCALAPPDATA\Androidbox\data") { throw "The portable app wrote into LOCALAPPDATA" }
+          Write-Host "Started, and kept its files in $data"
+
+      - name: Read the version
+        id: version
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path androidbox/__init__.py -Pattern 'VERSION = "(.+)"').Matches[0].Groups[1].Value
+          "version=$version" >> $env:GITHUB_OUTPUT
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Androidbox-Portable-${{ steps.version.outputs.version }}-${{ github.sha }}
+          path: dist/Androidbox-Portable-${{ steps.version.outputs.version }}.zip
+          retention-days: 30
+
+      - name: Publish as the portable-latest pre-release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $version = "${{ steps.version.outputs.version }}"
+          $zip = "dist/Androidbox-Portable-$version.zip"
+          $short = "${{ github.sha }}".Substring(0, 7)
+          $notes = "Portable Androidbox $version, built from ${{ github.ref_name }} @ $short.`n`n" +
+                   "Unzip anywhere (not Program Files) and run Androidbox.exe. Nothing to install; everything is kept " +
+                   "in AndroidboxData beside it.`n`n解压到任意位置（不要放 Program Files），双击 Androidbox.exe 即可，免安装。"
+          Set-Content -Path notes.md -Value $notes -Encoding utf8
+          # Move the tag to this commit, so the release always points at what it was built from
+          gh release delete portable-latest --yes --cleanup-tag 2>$null
+          gh release create portable-latest $zip --prerelease --title "Androidbox $version portable (latest)" `
+              --notes-file notes.md --target $env:GITHUB_SHA
+          if ($LASTEXITCODE -ne 0) { throw "Publishing the pre-release failed" }

@@ -182,7 +182,8 @@ def restart(relaunch=None):
 def can_update():
     # Only the installed Windows app updates itself. A copy run from source is updated with git, and on Linux
     # the system (SparkOS, or a package) brings new versions
-    return native.WINDOWS and bool(getattr(sys, "frozen", False))
+    # The portable copy has no installer to update; a new zip replaces it
+    return native.WINDOWS and bool(getattr(sys, "frozen", False)) and not paths.PORTABLE
 
 
 def install_update(installer, relaunch=None):

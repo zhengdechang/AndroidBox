@@ -28,11 +28,28 @@ LOCATION = DEFAULT_HOME / "location.txt"
 CLEANUP = DEFAULT_HOME / "cleanup.txt"
 
 
+# The portable zip has this file beside Androidbox.exe: everything then lives in a folder next to it, nothing in
+# the user's AppData, so the folder can be unzipped anywhere, run without installing, and carried to another PC
+PORTABLE_MARK = "portable.txt"
+
+
+def portable_home():
+    if not getattr(sys, "frozen", False):
+        return None
+    folder = Path(sys.executable).resolve().parent
+    return folder / "AndroidboxData" if (folder / PORTABLE_MARK).is_file() else None
+
+
+PORTABLE = portable_home() is not None
+
+
 def chosen_home():
     # ANDROIDBOX_HOME is for development and tests
     override = os.environ.get("ANDROIDBOX_HOME")
     if override:
         return Path(override)
+    if PORTABLE:
+        return portable_home()
     try:
         text = LOCATION.read_text(encoding="utf-8").strip()
     except OSError:
@@ -93,7 +110,8 @@ def write_text(path, text, encoding=None):
 
 
 def moved():
-    return HOME != DEFAULT_HOME
+    # A portable copy makes its folder beside the exe on first start, so it never counts as moved away
+    return HOME != DEFAULT_HOME and not PORTABLE
 
 
 def home_missing():
