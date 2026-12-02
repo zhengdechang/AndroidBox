@@ -1484,7 +1484,7 @@ class LibraryPage(Page):
                     line.setVisible(match)
                     shown += match
                 installed_label = i18n.t("Installed")
-                heading.setText(f"{installed_label} · {len(rows)}" if shown == len(rows) else f"{installed_label} · {shown} / {len(rows)}")
+                heading.setText(f"{installed_label} · {len(rows)}" if shown == len(rows) else f"{installed_label} · {shown} of {len(rows)}")
                 nothing.setVisible(not shown)
 
             search.textChanged.connect(narrow)
